@@ -29,6 +29,7 @@ const responseSchema = {
     document_type: { type: "STRING" },
     supplier_name: { type: "STRING" },
     supplier_ruc: { type: "STRING" },
+    document_series: { type: "STRING" },
     document_number: { type: "STRING" },
     issue_date: { type: "STRING" },
     currency: { type: "STRING" },
@@ -36,6 +37,10 @@ const responseSchema = {
     quantity: { type: "STRING" },
     unit_price: { type: "STRING" },
     subtotal: { type: "STRING" },
+    taxable_base: { type: "STRING" },
+    exempt_amount: { type: "STRING" },
+    unaffected_amount: { type: "STRING" },
+    discount: { type: "STRING" },
     igv: { type: "STRING" },
     total: { type: "STRING" },
     payment_terms: { type: "STRING" },
@@ -59,7 +64,7 @@ const responseSchema = {
     }
   },
   required: [
-    "document_type", "supplier_name", "supplier_ruc", "document_number",
+    "document_type", "supplier_name", "supplier_ruc", "document_series", "document_number",
     "issue_date", "currency", "description", "quantity", "unit_price",
     "subtotal", "igv", "total", "payment_terms", "due_date", "full_text",
     "image_quality", "quality_note", "warnings", "items"
@@ -81,17 +86,25 @@ app.post("/api/analyze", async (req, res) => {
 
     const ai = new GoogleGenAI({ apiKey: API_KEY });
     const prompt = `
-Eres un sistema experto en lectura documental y extracción de datos para una empresa peruana.
-Analiza visualmente el archivo adjunto. Puede ser factura electrónica, boleta, nota de crédito/débito, orden de compra, cotización, contrato, guía de remisión, recibo u otro documento administrativo.
-REGLAS OBLIGATORIAS:
-1. Extrae únicamente información que esté realmente visible y legible. Nunca inventes, completes, calcules ni deduzcas campos ausentes.
-2. Si un dato no aparece o no puede leerse con seguridad, devuelve exactamente "No identificado".
-3. Conserva los importes, decimales, moneda, fechas, códigos y números tal como aparecen; no supongas separadores.
-4. En supplier_ruc coloca el RUC solo si es claramente atribuible al proveedor/emisor, no al cliente/receptor.
-5. full_text debe transcribir TODO el texto visible, de arriba hacia abajo y respetando saltos de línea, tablas y orden tanto como sea posible. Marca segmentos ilegibles como "[ilegible]" sin adivinarlos.
-6. items debe incluir solo líneas de productos/servicios visibles; no inventes cantidades ni precios.
-7. image_quality debe ser "Alta", "Media" o "Baja". Advierte si está borrosa, oscura, inclinada, cortada o tiene baja resolución.
-8. Devuelve exclusivamente el JSON solicitado.
+Eres un motor profesional de captura documental contable especializado en comprobantes electrónicos del Perú (SUNAT).
+Tu tarea es LEER la imagen o PDF visualmente, no completar formularios por intuición. Prioriza precisión sobre cantidad de campos.
+
+TIPOS DE DOCUMENTO: factura electrónica, boleta de venta, recibo por honorarios, nota de crédito, nota de débito, ticket/boleta POS, recibo de servicios u otro documento. Identifica el tipo solo por el texto impreso.
+
+REGLAS CRÍTICAS DE EXTRACCIÓN:
+1. Inspecciona toda la página, incluidos encabezado, pie, tablas, sellos, totales y texto pequeño. Lee en el orden visual de arriba hacia abajo.
+2. Extrae solo datos visibles. No inventes, no completes dígitos, no deduzcas RUC, fechas, serie, número ni importes. Si no es legible, devuelve "No identificado" y agrega una advertencia.
+3. Distingue EMISOR/PROVEEDOR de CLIENTE/ADQUIRENTE. supplier_name y supplier_ruc siempre corresponden al emisor. No uses el RUC del cliente.
+4. Separa serie y correlativo. Ejemplo: F001-00004567 => document_series="F001", document_number="00004567". Conserva ceros a la izquierda.
+5. Conserva la fecha tal como está impresa (preferentemente DD/MM/AAAA). No cambies día y mes.
+6. Identifica moneda por símbolo/código impreso: PEN/S/, USD/US$. No asumas soles por tratarse de Perú.
+7. Lee los importes de sus etiquetas exactas: valor de venta/base imponible, operaciones gravadas, exoneradas, inafectas, descuento, IGV, otros cargos e importe total. No confundas subtotal con total.
+8. No calcules IGV ni total. No conviertas moneda. No elimines decimales. Si hay varios totales, identifica el total final a pagar; explica ambigüedad en warnings.
+9. Extrae cada fila visible de productos/servicios. Respeta descripción, cantidad, precio unitario e importe. No combines filas ni inventes datos faltantes.
+10. full_text debe transcribir todo el texto legible. Para zonas dudosas usa [ilegible], nunca adivines.
+11. Evalúa calidad: Alta, Media o Baja. Señala desenfoque, reflejos, sombras, perspectiva, recorte, baja resolución, texto diminuto o página incompleta.
+12. Revisa coherencia entre importes impresos (base + IGV, descuentos, total), pero NO corrijas ni recalcules. Si parece existir una discrepancia, adviértela.
+13. Devuelve exclusivamente el JSON según el esquema. Usa "No identificado" en campos sin evidencia.
 Nombre del archivo: ${String(fileName || "documento").slice(0, 120)}
 `;
     const response = await ai.models.generateContent({
@@ -114,7 +127,7 @@ Nombre del archivo: ${String(fileName || "documento").slice(0, 120)}
     try { extracted = JSON.parse(response.text || "{}"); }
     catch { return res.status(502).json({ error: "Gemini devolvió una respuesta que no pudo interpretarse como JSON. Intenta nuevamente." }); }
 
-    const defaults = ["document_type","supplier_name","supplier_ruc","document_number","issue_date","currency","description","quantity","unit_price","subtotal","igv","total","payment_terms","due_date","full_text","image_quality","quality_note"];
+    const defaults = ["document_type","supplier_name","supplier_ruc","document_series","document_number","issue_date","currency","description","quantity","unit_price","subtotal","taxable_base","exempt_amount","unaffected_amount","discount","igv","total","payment_terms","due_date","full_text","image_quality","quality_note"];
     for (const key of defaults) if (!extracted[key] || !String(extracted[key]).trim()) extracted[key] = "No identificado";
     if (!Array.isArray(extracted.items)) extracted.items = [];
     if (!Array.isArray(extracted.warnings)) extracted.warnings = [];
